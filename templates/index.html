@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sign Language Translator</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;800&display=swap" rel="stylesheet">
+    
+    <!-- MediaPipe Hands -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+    <div class="app-container">
+        <!-- Header -->
+        <header class="glass-header">
+            <h1>Sign Language Translator</h1>
+            <div class="status-indicator">
+                <span class="dot" id="systemStatus"></span> <span id="statusText">Initializing...</span>
+            </div>
+        </header>
+
+        <!-- Main Content -->
+        <main class="content-grid">
+            
+            <!-- Left Panel: Camera -->
+            <section class="panel camera-panel">
+                <div class="video-container">
+                    <video id="inputVideo" autoplay playsinline></video>
+                    <canvas id="outputCanvas"></canvas>
+                </div>
+                <div class="controls">
+                    <button id="toggleCameraBtn" class="btn primary">Start Camera</button>
+                    <div class="slider-container">
+                        <label for="confidenceThreshold">Confidence: <span id="confValue">0.8</span></label>
+                        <input type="range" id="confidenceThreshold" min="0.1" max="1.0" step="0.1" value="0.8">
+                    </div>
+                </div>
+                
+                <!-- Training Controls -->
+                <div class="training-controls glass-panel mt-4">
+                    <h3>Record New Sign</h3>
+                    <input type="text" id="signLabel" placeholder="Enter Sign Label (e.g. 'Hello')">
+                    <button id="recordBtn" class="btn secondary">Record 30 Frames</button>
+                    <div id="recordStatus"></div>
+                </div>
+            </section>
+
+            <!-- Right Panel: Translation -->
+            <section class="panel translation-panel">
+                
+                <!-- Live Sign Recognition -->
+                <div class="translation-box glass-panel">
+                    <h3>Current Sign</h3>
+                    <div class="recognized-sign" id="currentSign">--</div>
+                    <div class="confidence-bar">
+                        <div class="confidence-fill" id="confidenceFill" style="width: 0%"></div>
+                    </div>
+                </div>
+
+                <!-- Reconstructed Sentence -->
+                <div class="translation-box glass-panel">
+                    <h3>English Sentence</h3>
+                    <div class="sentence-display" id="englishSentence"></div>
+                    <div class="action-buttons">
+                        <button id="clearBtn" class="btn secondary small">Clear</button>
+                        <button id="translateBtn" class="btn primary small">Translate to Hindi</button>
+                    </div>
+                </div>
+
+                <!-- Hindi Translation -->
+                <div class="translation-box glass-panel highlight">
+                    <h3>Hindi Translation</h3>
+                    <div class="hindi-display" id="hindiTranslation"></div>
+                    <div class="action-buttons mt-2">
+                        <button id="speakBtn" class="btn accent">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>
+                            Play Audio
+                        </button>
+                    </div>
+                </div>
+
+            </section>
+        </main>
+    </div>
+
+    <!-- Hidden audio element for fallback TTS -->
+    <audio id="audioPlayer" style="display: none;"></audio>
+    <script src="/static/js/app.js"></script>
+</body>
+</html>
