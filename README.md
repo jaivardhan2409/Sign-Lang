@@ -1,3 +1,13 @@
+---
+title: Sign Language Translator
+emoji: 🤟
+colorFrom: blue
+colorTo: green
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # Sign Language Translator (ASL to English & Hindi)
 
 A real-time web application that recognizes American Sign Language (ASL) hand gestures from a webcam feed, reconstructs English text, translates it into Hindi, and speaks the Hindi translation aloud.

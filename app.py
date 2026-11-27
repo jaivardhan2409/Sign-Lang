@@ -33,21 +33,35 @@ def initialize_translation():
         return
     
     print("Initializing Argos Translate...")
-    argostranslate.package.update_package_index()
-    available_packages = argostranslate.package.get_available_packages()
-    # Find EN -> HI
-    package_to_install = next(
-        filter(
-            lambda x: x.from_code == 'en' and x.to_code == 'hi', available_packages
-        ), None
-    )
-    if package_to_install:
-        print(f"Downloading and installing translation model: {package_to_install}...")
-        argostranslate.package.install_from_path(package_to_install.download())
-        translation_model_installed = True
-        print("Translation model installed.")
-    else:
-        print("Could not find EN->HI translation package.")
+    try:
+        installed_languages = argostranslate.translate.get_installed_languages()
+        en_lang = next(filter(lambda x: x.code == 'en', installed_languages), None)
+        hi_lang = next(filter(lambda x: x.code == 'hi', installed_languages), None)
+        if en_lang and hi_lang and en_lang.get_translation(hi_lang):
+            print("Translation model (EN->HI) is already installed.")
+            translation_model_installed = True
+            return
+    except Exception as e:
+        print(f"Check for installed languages failed: {e}")
+
+    try:
+        argostranslate.package.update_package_index()
+        available_packages = argostranslate.package.get_available_packages()
+        # Find EN -> HI
+        package_to_install = next(
+            filter(
+                lambda x: x.from_code == 'en' and x.to_code == 'hi', available_packages
+            ), None
+        )
+        if package_to_install:
+            print(f"Downloading and installing translation model: {package_to_install}...")
+            argostranslate.package.install_from_path(package_to_install.download())
+            translation_model_installed = True
+            print("Translation model installed.")
+        else:
+            print("Could not find EN->HI translation package.")
+    except Exception as e:
+        print(f"Failed to install translation package: {e}")
 
 def load_gesture_model():
     global gesture_model, dummy_mode, labels
@@ -209,4 +223,6 @@ def save_training_data():
     return jsonify({"success": True, "message": f"Saved {len(landmarks_sequence)} frames for '{label}'"})
 
 if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    port = int(os.environ.get("PORT", 7860))
+    debug = os.environ.get("FLASK_DEBUG", "false").lower() == "true"
+    app.run(debug=debug, host='0.0.0.0', port=port)

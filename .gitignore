@@ -13,3 +13,4 @@ __pycache__/
 
 # Generated runtime audio
 static/output.mp3
+
