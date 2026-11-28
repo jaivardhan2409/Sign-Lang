@@ -72,23 +72,30 @@ def initialize_translation():
 
 initialize_translation()
 
-# --- Prediction Function with ZeroGPU Support ---
+# --- Prediction Function (Fast CPU Inference + ZeroGPU Registration) ---
 if has_spaces:
     @spaces.GPU
-    def run_inference(input_data):
-        return gesture_model.predict(input_data)
-else:
-    def run_inference(input_data):
-        return gesture_model.predict(input_data)
+    def zero_gpu_keepalive():
+        return True
+
+def run_inference(input_data):
+    return gesture_model(input_data, training=False).numpy()
 
 # --- MediaPipe Hands Setup ---
 mp_hands = mp.solutions.hands
 mp_drawing = mp.solutions.drawing_utils
 hands = mp_hands.Hands(
     static_image_mode=False,
+    model_complexity=0,
     max_num_hands=1,
     min_detection_confidence=0.5,
     min_tracking_confidence=0.5
+)
+static_hands = mp_hands.Hands(
+    static_image_mode=True,
+    model_complexity=1,
+    max_num_hands=1,
+    min_detection_confidence=0.5
 )
 
 def normalize_landmarks(landmarks):
@@ -117,18 +124,58 @@ def normalize_landmarks(landmarks):
 sentence_tokens = []
 last_added_sign = None
 
-def process_frame(frame, current_sentence, confidence_thresh=0.75):
-    global sentence_tokens, last_added_sign
-    if frame is None:
-        return None, "--", 0.0, current_sentence
+def _resize_for_mediapipe(frame, max_width=320):
+    h, w = frame.shape[:2]
+    if w > max_width:
+        scale = max_width / float(w)
+        return cv2.resize(frame, (max_width, int(h * scale)), interpolation=cv2.INTER_AREA)
+    return frame
 
-    annotated = frame.copy()
-    image_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-    results = hands.process(image_rgb)
+def process_stream(frame, current_sentence, confidence_thresh=0.75):
+    global last_added_sign
+    if frame is None:
+        return "--", 0.0, current_sentence or ""
+
+    small_rgb = _resize_for_mediapipe(frame, max_width=320)
+    results = hands.process(small_rgb)
 
     detected_sign = "--"
     confidence = 0.0
     updated_sentence = current_sentence or ""
+
+    if results.multi_hand_landmarks:
+        hand_landmarks = results.multi_hand_landmarks[0]
+        norm = normalize_landmarks(hand_landmarks.landmark)
+        if norm and len(norm) == 63 and gesture_model is not None:
+            input_data = np.array(norm, dtype=np.float32).reshape(1, -1)
+            preds = run_inference(input_data)
+            idx = int(np.argmax(preds[0]))
+            confidence = float(preds[0][idx])
+            if idx < len(labels) and confidence >= confidence_thresh:
+                detected_sign = labels[idx]
+
+                if detected_sign != last_added_sign and detected_sign not in ["nothing", "Unknown"]:
+                    last_added_sign = detected_sign
+                    if detected_sign == "space":
+                        updated_sentence += " "
+                    elif detected_sign == "del":
+                        updated_sentence = updated_sentence[:-1]
+                    else:
+                        updated_sentence += detected_sign
+                elif detected_sign == "nothing":
+                    last_added_sign = None
+
+    return detected_sign, round(confidence, 2), updated_sentence
+
+def process_single_image(frame):
+    if frame is None:
+        return None, "--", 0.0
+
+    annotated = frame.copy()
+    results = static_hands.process(frame)
+
+    detected_sign = "--"
+    confidence = 0.0
 
     if results.multi_hand_landmarks:
         for hand_landmarks in results.multi_hand_landmarks:
@@ -141,26 +188,14 @@ def process_frame(frame, current_sentence, confidence_thresh=0.75):
             )
             norm = normalize_landmarks(hand_landmarks.landmark)
             if norm and len(norm) == 63 and gesture_model is not None:
-                input_data = np.array(norm).reshape(1, -1)
+                input_data = np.array(norm, dtype=np.float32).reshape(1, -1)
                 preds = run_inference(input_data)
-                idx = np.argmax(preds[0])
+                idx = int(np.argmax(preds[0]))
                 confidence = float(preds[0][idx])
-                if idx < len(labels) and confidence >= confidence_thresh:
+                if idx < len(labels):
                     detected_sign = labels[idx]
 
-                    # Update sentence buffer if stable and different
-                    if detected_sign != last_added_sign and detected_sign not in ["nothing", "Unknown"]:
-                        last_added_sign = detected_sign
-                        if detected_sign == "space":
-                            updated_sentence += " "
-                        elif detected_sign == "del":
-                            updated_sentence = updated_sentence[:-1]
-                        else:
-                            updated_sentence += detected_sign
-                    elif detected_sign == "nothing":
-                        last_added_sign = None
-
-    return annotated, detected_sign, round(confidence, 2), updated_sentence
+    return annotated, detected_sign, round(confidence, 2)
 
 def translate_to_hindi(text):
     if not text or not text.strip():
@@ -229,9 +264,12 @@ with gr.Blocks(title="Sign Language Translator") as demo:
 
             # Event wiring
             cam_input.stream(
-                process_frame,
+                process_stream,
                 inputs=[cam_input, sentence_box, conf_slider],
-                outputs=[cam_input, sign_output, conf_output, sentence_box]
+                outputs=[sign_output, conf_output, sentence_box],
+                stream_every=0.35,
+                show_progress="hidden",
+                trigger_mode="always_last"
             )
             btn_translate.click(translate_to_hindi, inputs=[sentence_box], outputs=[hindi_box])
             btn_speak.click(generate_speech, inputs=[hindi_box], outputs=[audio_player])
@@ -248,7 +286,7 @@ with gr.Blocks(title="Sign Language Translator") as demo:
                     img_conf = gr.Number(label="Confidence")
 
             btn_predict_img.click(
-                lambda img: process_frame(img, "", 0.5)[:3],
+                process_single_image,
                 inputs=[img_input],
                 outputs=[img_output, img_sign, img_conf]
             )
