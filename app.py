@@ -222,7 +222,28 @@ def save_training_data():
 
     return jsonify({"success": True, "message": f"Saved {len(landmarks_sequence)} frames for '{label}'"})
 
+# --- Gradio + FastAPI ASGI Wrapper for Free Hugging Face Spaces ---
+try:
+    import gradio as gr
+    from a2wsgi import WSGIMiddleware
+    from fastapi import FastAPI
+
+    fastapi_app = FastAPI()
+    with gr.Blocks(title="Sign Language Translator") as demo:
+        gr.Markdown("# Sign Language Translator\nServing custom camera interface at [/](/).")
+
+    fastapi_app = gr.mount_gradio_app(fastapi_app, demo, path="/gradio")
+    fastapi_app.mount("/", WSGIMiddleware(app))
+except Exception as e:
+    print(f"ASGI wrapper initialization note: {e}")
+    fastapi_app = None
+    demo = None
+
 if __name__ == '__main__':
     port = int(os.environ.get("PORT", 7860))
-    debug = os.environ.get("FLASK_DEBUG", "false").lower() == "true"
-    app.run(debug=debug, host='0.0.0.0', port=port)
+    if fastapi_app is not None and os.environ.get("USE_FLASK_DIRECT") != "1":
+        import uvicorn
+        uvicorn.run(fastapi_app, host="0.0.0.0", port=port)
+    else:
+        debug = os.environ.get("FLASK_DEBUG", "false").lower() == "true"
+        app.run(debug=debug, host='0.0.0.0', port=port)
