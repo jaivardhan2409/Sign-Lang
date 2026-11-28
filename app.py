@@ -115,34 +115,39 @@ def normalize_landmarks(landmarks):
     return normalized
 
 # Global state for sentence buffer
-sentence_tokens = []
+current_sentence_str = ""
 last_added_sign = None
+stream_frame_count = 0
 
-def _prepare_rgb_frame(frame, max_width=480, unmirror=False):
+def _prepare_rgb_frame(frame, max_width=480):
     if frame.ndim == 3 and frame.shape[2] == 4:
         frame = frame[:, :, :3]
     h, w = frame.shape[:2]
     if w > max_width:
         scale = max_width / float(w)
         frame = cv2.resize(frame, (max_width, int(h * scale)), interpolation=cv2.INTER_AREA)
-    if unmirror:
-        frame = cv2.flip(frame, 1)
     return frame
 
-def process_stream(frame, current_sentence, confidence_thresh=0.60):
-    global last_added_sign
+def process_stream(frame, confidence_thresh=0.60):
+    global current_sentence_str, last_added_sign, stream_frame_count
     if frame is None:
-        return "--", 0.0, current_sentence or ""
+        return "--", 0.0, current_sentence_str, "Waiting for webcam stream..."
 
-    # Un-mirror selfie webcam frame to match training orientation
-    small_rgb = _prepare_rgb_frame(frame, max_width=480, unmirror=True)
-    results = hands.process(small_rgb)
+    stream_frame_count += 1
+    small_rgb = _prepare_rgb_frame(frame, max_width=480)
+
+    # Try un-mirrored first (Gradio webcam is mirrored by default), then original
+    flipped_rgb = cv2.flip(small_rgb, 1)
+    results = hands.process(flipped_rgb)
+    if not results.multi_hand_landmarks:
+        results = hands.process(small_rgb)
 
     detected_sign = "--"
     confidence = 0.0
-    updated_sentence = current_sentence or ""
+    hand_found = False
 
     if results.multi_hand_landmarks:
+        hand_found = True
         hand_landmarks = results.multi_hand_landmarks[0]
         norm = normalize_landmarks(hand_landmarks.landmark)
         if norm and len(norm) == 63 and gesture_model is not None:
@@ -157,15 +162,20 @@ def process_stream(frame, current_sentence, confidence_thresh=0.60):
                     if detected_sign != last_added_sign and detected_sign not in ["nothing", "Unknown"]:
                         last_added_sign = detected_sign
                         if detected_sign == "space":
-                            updated_sentence += " "
+                            current_sentence_str += " "
                         elif detected_sign == "del":
-                            updated_sentence = updated_sentence[:-1]
+                            current_sentence_str = current_sentence_str[:-1]
                         else:
-                            updated_sentence += detected_sign
+                            current_sentence_str += detected_sign
                     elif detected_sign == "nothing":
                         last_added_sign = None
 
-    return detected_sign, round(confidence, 2), updated_sentence
+    status_msg = f"Live · Frame #{stream_frame_count} · {'Hand detected' if hand_found else 'No hand in frame'}"
+    return detected_sign, round(confidence, 2), current_sentence_str, status_msg
+
+def sync_sentence(text):
+    global current_sentence_str
+    current_sentence_str = text or ""
 
 def process_single_image(frame):
     if frame is None:
@@ -220,10 +230,10 @@ def generate_speech(hindi_text):
         return None
 
 def clear_sentence():
-    global sentence_tokens, last_added_sign
-    sentence_tokens = []
+    global current_sentence_str, last_added_sign
+    current_sentence_str = ""
     last_added_sign = None
-    return "", "--", 0.0, "", None
+    return "", "--", 0.0, "", None, "Cleared"
 
 # --- Custom Gradio UI ---
 custom_css = """
@@ -245,6 +255,7 @@ with gr.Blocks(title="Sign Language Translator") as demo:
                 with gr.Column(scale=1):
                     with gr.Group():
                         gr.Markdown("### 🔍 Live Detection")
+                        stream_status = gr.Textbox(label="Stream Status", value="Click the camera icon, then press Record", interactive=False)
                         with gr.Row():
                             sign_output = gr.Textbox(label="Detected Sign", value="--", elem_classes=["sign-display"], interactive=False)
                             conf_output = gr.Number(label="Confidence", value=0.0, interactive=False)
@@ -265,14 +276,15 @@ with gr.Blocks(title="Sign Language Translator") as demo:
             # Event wiring
             cam_input.stream(
                 process_stream,
-                inputs=[cam_input, sentence_box, conf_slider],
-                outputs=[sign_output, conf_output, sentence_box],
-                stream_every=0.35,
+                inputs=[cam_input, conf_slider],
+                outputs=[sign_output, conf_output, sentence_box, stream_status],
+                stream_every=0.25,
                 show_progress="hidden"
             )
+            sentence_box.change(sync_sentence, inputs=[sentence_box], outputs=[])
             btn_translate.click(translate_to_hindi, inputs=[sentence_box], outputs=[hindi_box])
             btn_speak.click(generate_speech, inputs=[hindi_box], outputs=[audio_player])
-            btn_clear.click(clear_sentence, outputs=[sentence_box, sign_output, conf_output, hindi_box, audio_player])
+            btn_clear.click(clear_sentence, outputs=[sentence_box, sign_output, conf_output, hindi_box, audio_player, stream_status])
 
         with gr.TabItem("🖼️ Single Photo Recognition"):
             with gr.Row():
