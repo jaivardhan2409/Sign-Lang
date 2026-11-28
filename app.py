@@ -85,18 +85,12 @@ def run_inference(input_data):
 mp_hands = mp.solutions.hands
 mp_drawing = mp.solutions.drawing_utils
 hands = mp_hands.Hands(
-    static_image_mode=False,
-    model_complexity=0,
-    max_num_hands=1,
-    min_detection_confidence=0.5,
-    min_tracking_confidence=0.5
-)
-static_hands = mp_hands.Hands(
     static_image_mode=True,
     model_complexity=1,
     max_num_hands=1,
-    min_detection_confidence=0.5
+    min_detection_confidence=0.3
 )
+static_hands = hands
 
 def normalize_landmarks(landmarks):
     if not landmarks:
@@ -124,19 +118,24 @@ def normalize_landmarks(landmarks):
 sentence_tokens = []
 last_added_sign = None
 
-def _resize_for_mediapipe(frame, max_width=320):
+def _prepare_rgb_frame(frame, max_width=480, unmirror=False):
+    if frame.ndim == 3 and frame.shape[2] == 4:
+        frame = frame[:, :, :3]
     h, w = frame.shape[:2]
     if w > max_width:
         scale = max_width / float(w)
-        return cv2.resize(frame, (max_width, int(h * scale)), interpolation=cv2.INTER_AREA)
+        frame = cv2.resize(frame, (max_width, int(h * scale)), interpolation=cv2.INTER_AREA)
+    if unmirror:
+        frame = cv2.flip(frame, 1)
     return frame
 
-def process_stream(frame, current_sentence, confidence_thresh=0.75):
+def process_stream(frame, current_sentence, confidence_thresh=0.60):
     global last_added_sign
     if frame is None:
         return "--", 0.0, current_sentence or ""
 
-    small_rgb = _resize_for_mediapipe(frame, max_width=320)
+    # Un-mirror selfie webcam frame to match training orientation
+    small_rgb = _prepare_rgb_frame(frame, max_width=480, unmirror=True)
     results = hands.process(small_rgb)
 
     detected_sign = "--"
@@ -151,19 +150,20 @@ def process_stream(frame, current_sentence, confidence_thresh=0.75):
             preds = run_inference(input_data)
             idx = int(np.argmax(preds[0]))
             confidence = float(preds[0][idx])
-            if idx < len(labels) and confidence >= confidence_thresh:
+            if idx < len(labels):
                 detected_sign = labels[idx]
 
-                if detected_sign != last_added_sign and detected_sign not in ["nothing", "Unknown"]:
-                    last_added_sign = detected_sign
-                    if detected_sign == "space":
-                        updated_sentence += " "
-                    elif detected_sign == "del":
-                        updated_sentence = updated_sentence[:-1]
-                    else:
-                        updated_sentence += detected_sign
-                elif detected_sign == "nothing":
-                    last_added_sign = None
+                if confidence >= confidence_thresh:
+                    if detected_sign != last_added_sign and detected_sign not in ["nothing", "Unknown"]:
+                        last_added_sign = detected_sign
+                        if detected_sign == "space":
+                            updated_sentence += " "
+                        elif detected_sign == "del":
+                            updated_sentence = updated_sentence[:-1]
+                        else:
+                            updated_sentence += detected_sign
+                    elif detected_sign == "nothing":
+                        last_added_sign = None
 
     return detected_sign, round(confidence, 2), updated_sentence
 
@@ -240,7 +240,7 @@ with gr.Blocks(title="Sign Language Translator") as demo:
             with gr.Row():
                 with gr.Column(scale=1):
                     cam_input = gr.Image(sources=["webcam"], streaming=True, label="Live Webcam Feed", type="numpy")
-                    conf_slider = gr.Slider(minimum=0.5, maximum=1.0, value=0.75, step=0.05, label="Detection Confidence Threshold")
+                    conf_slider = gr.Slider(minimum=0.3, maximum=1.0, value=0.60, step=0.05, label="Detection Confidence Threshold")
 
                 with gr.Column(scale=1):
                     with gr.Group():
@@ -268,8 +268,7 @@ with gr.Blocks(title="Sign Language Translator") as demo:
                 inputs=[cam_input, sentence_box, conf_slider],
                 outputs=[sign_output, conf_output, sentence_box],
                 stream_every=0.35,
-                show_progress="hidden",
-                trigger_mode="always_last"
+                show_progress="hidden"
             )
             btn_translate.click(translate_to_hindi, inputs=[sentence_box], outputs=[hindi_box])
             btn_speak.click(generate_speech, inputs=[hindi_box], outputs=[audio_player])
