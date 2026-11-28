@@ -84,7 +84,7 @@ async function sendPrediction(normalizedLandmarks) {
     lastPredictionTime = now;
 
     try {
-        const response = await fetch('/predict', {
+        const response = await fetch('predict', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ landmarks: normalizedLandmarks })
@@ -246,7 +246,7 @@ translateBtn.addEventListener('click', async () => {
     hindiTranslationEl.textContent = 'Translating...';
     
     try {
-        const response = await fetch('/translate', {
+        const response = await fetch('translate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ text })
@@ -288,7 +288,7 @@ speakBtn.addEventListener('click', async () => {
     speakBtn.textContent = 'Loading Audio...';
     
     try {
-        const response = await fetch('/speak', {
+        const response = await fetch('speak', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ text })
@@ -336,7 +336,7 @@ recordBtn.addEventListener('click', async () => {
 async function saveRecordedData(label, frames) {
     recordStatusEl.textContent = 'Saving...';
     try {
-        const response = await fetch('/save_training_data', {
+        const response = await fetch('save_training_data', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

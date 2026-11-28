@@ -177,7 +177,7 @@ def speak():
                 os.makedirs("static")
                 
             tts.save(output_file)
-            return jsonify({"audio_url": f"/static/output.mp3?t={time.time()}"})
+            return jsonify({"audio_url": f"static/output.mp3?t={time.time()}"})
         else:
             return jsonify({"error": "gTTS not installed"}), 500
     except Exception as e:
@@ -233,26 +233,23 @@ def save_training_data():
 
 # --- Hugging Face ZeroGPU / Gradio Integration ---
 try:
+    from gradio.routes import App
     import gradio as gr
     from a2wsgi import WSGIMiddleware
 
-    with gr.Blocks() as demo:
-        gr.HTML('<iframe src="/app" style="width:100%; height:94vh; border:none; border-radius:12px;" allow="camera; microphone"></iframe>')
+    with gr.Blocks(title="Sign Language Translator") as demo:
+        gr.HTML('<iframe src="/app/" style="width:100%; height:94vh; border:none; border-radius:12px;" allow="camera; microphone"></iframe>')
 
-    # Mount Flask app and routes onto Gradio's internal FastAPI app
-    demo.app.mount("/app", WSGIMiddleware(app))
-    demo.app.mount("/static", WSGIMiddleware(app))
-    demo.app.mount("/predict", WSGIMiddleware(app))
-    demo.app.mount("/translate", WSGIMiddleware(app))
-    demo.app.mount("/speak", WSGIMiddleware(app))
-    demo.app.mount("/save_training_data", WSGIMiddleware(app))
+    server_app = App.create_app(demo)
+    server_app.mount("/app", WSGIMiddleware(app))
 except Exception as e:
     print(f"Gradio initialization note: {e}")
     demo = None
+    server_app = None
 
 if __name__ == '__main__':
-    if demo is not None and os.environ.get("USE_FLASK_DIRECT") != "1":
-        demo.launch()
+    if demo is not None and server_app is not None and os.environ.get("USE_FLASK_DIRECT") != "1":
+        demo.launch(_app=server_app)
     else:
         port = int(os.environ.get("PORT", 5000))
         debug = os.environ.get("FLASK_DEBUG", "false").lower() == "true"
