@@ -1,256 +1,262 @@
 import os
 import time
-from flask import Flask, render_template, request, jsonify, send_file
+import json
 import numpy as np
-
-# Try importing tensorflow, but fail gracefully if not installed yet during dev
-try:
-    import tensorflow as tf
-except ImportError:
-    tf = None
-
-try:
-    import spaces
-    @spaces.GPU
-    def gpu_predict(input_data):
-        return gesture_model.predict(input_data)
-except Exception:
-    def gpu_predict(input_data):
-        return gesture_model.predict(input_data)
-
+import cv2
+import mediapipe as mp
+import tensorflow as tf
 import argostranslate.package
 import argostranslate.translate
+from gtts import gTTS
+import gradio as gr
 
-# Import gTTS for primary TTS fallback
+# Try importing spaces for Hugging Face ZeroGPU
 try:
-    from gtts import gTTS
+    import spaces
+    has_spaces = True
 except ImportError:
-    gTTS = None
+    has_spaces = False
 
-app = Flask(__name__)
-
-# --- Configuration & State ---
-MODEL_PATH = "model.keras" # or model.h5
-translation_model_installed = False
+# --- Model & Labels Loading ---
+MODEL_PATH = "model.keras"
 gesture_model = None
-dummy_mode = True
-labels = ["Hello", "Thank you", "I love you", "Yes", "No", "Please", "Sorry", "A", "B", "C"] # Dummy labels for now
+labels = ["Hello", "Thank you", "I love you", "Yes", "No", "Please", "Sorry", "A", "B", "C"]
+
+if os.path.exists('classes.json'):
+    try:
+        with open('classes.json', 'r') as f:
+            labels = json.load(f)
+        print(f"Loaded {len(labels)} classes from classes.json")
+    except Exception as e:
+        print(f"Error loading classes.json: {e}")
+
+if os.path.exists(MODEL_PATH):
+    try:
+        gesture_model = tf.keras.models.load_model(MODEL_PATH)
+        print(f"Loaded ML model from {MODEL_PATH}")
+    except Exception as e:
+        print(f"Error loading ML model: {e}")
+
+# --- Translation Model Initialization ---
+translation_installed = False
 
 def initialize_translation():
-    global translation_model_installed
-    if translation_model_installed:
+    global translation_installed
+    if translation_installed:
         return
-    
-    print("Initializing Argos Translate...")
+    print("Checking Argos Translate packages...")
     try:
         installed_languages = argostranslate.translate.get_installed_languages()
         en_lang = next(filter(lambda x: x.code == 'en', installed_languages), None)
         hi_lang = next(filter(lambda x: x.code == 'hi', installed_languages), None)
         if en_lang and hi_lang and en_lang.get_translation(hi_lang):
-            print("Translation model (EN->HI) is already installed.")
-            translation_model_installed = True
+            print("Translation model (EN->HI) is ready.")
+            translation_installed = True
             return
     except Exception as e:
-        print(f"Check for installed languages failed: {e}")
+        print(f"Language check note: {e}")
 
     try:
         argostranslate.package.update_package_index()
         available_packages = argostranslate.package.get_available_packages()
-        # Find EN -> HI
         package_to_install = next(
-            filter(
-                lambda x: x.from_code == 'en' and x.to_code == 'hi', available_packages
-            ), None
+            filter(lambda x: x.from_code == 'en' and x.to_code == 'hi', available_packages), None
         )
         if package_to_install:
-            print(f"Downloading and installing translation model: {package_to_install}...")
+            print(f"Installing {package_to_install}...")
             argostranslate.package.install_from_path(package_to_install.download())
-            translation_model_installed = True
-            print("Translation model installed.")
-        else:
-            print("Could not find EN->HI translation package.")
+            translation_installed = True
+            print("Translation model installed successfully.")
     except Exception as e:
         print(f"Failed to install translation package: {e}")
 
-def load_gesture_model():
-    global gesture_model, dummy_mode, labels
-    if tf and os.path.exists(MODEL_PATH):
-        try:
-            gesture_model = tf.keras.models.load_model(MODEL_PATH)
-            dummy_mode = False
-            print(f"Loaded ML model from {MODEL_PATH}")
-            if os.path.exists('classes.json'):
-                import json
-                with open('classes.json', 'r') as f:
-                    labels = json.load(f)
-                print(f"Loaded labels from classes.json: {labels}")
-        except Exception as e:
-            print(f"Error loading model: {e}")
-            dummy_mode = True
-    else:
-        print("No trained model found. Running in dummy mode.")
-        dummy_mode = True
+initialize_translation()
 
-# Call initializations before first request
-@app.before_request
-def setup():
-    if not hasattr(app, 'initialized'):
-        initialize_translation()
-        load_gesture_model()
-        app.initialized = True
+# --- Prediction Function with ZeroGPU Support ---
+if has_spaces:
+    @spaces.GPU
+    def run_inference(input_data):
+        return gesture_model.predict(input_data)
+else:
+    def run_inference(input_data):
+        return gesture_model.predict(input_data)
 
-@app.route('/')
-def index():
-    return render_template('index.html')
+# --- MediaPipe Hands Setup ---
+mp_hands = mp.solutions.hands
+mp_drawing = mp.solutions.drawing_utils
+hands = mp_hands.Hands(
+    static_image_mode=False,
+    max_num_hands=1,
+    min_detection_confidence=0.5,
+    min_tracking_confidence=0.5
+)
 
-@app.route('/predict', methods=['POST'])
-def predict():
-    data = request.json
-    landmarks = data.get('landmarks', [])
-    
-    if not landmarks or len(landmarks) != 63:
-        return jsonify({"error": "Invalid landmarks shape"}), 400
+def normalize_landmarks(landmarks):
+    if not landmarks:
+        return None
+    base_x = landmarks[0].x
+    base_y = landmarks[0].y
+    base_z = landmarks[0].z
 
-    if dummy_mode:
-        # In dummy mode, we just return a random label or a stable one based on a simple heuristic
-        # Let's just return a random sign for demonstration if no model is trained
-        predicted_idx = int(time.time()) % len(labels)
-        confidence = 0.8
-        return jsonify({
-            "prediction": labels[predicted_idx],
-            "confidence": confidence,
-            "dummy": True
-        })
-    else:
-        # We have a trained model
-        input_data = np.array(landmarks).reshape(1, -1)
-        predictions = gpu_predict(input_data)
-        predicted_idx = np.argmax(predictions[0])
-        confidence = float(predictions[0][predicted_idx])
-        
-        # NOTE: Ideally labels should be saved and loaded alongside the model
-        if predicted_idx < len(labels):
-            return jsonify({
-                "prediction": labels[predicted_idx],
-                "confidence": confidence,
-                "dummy": False
-            })
-        else:
-            return jsonify({"prediction": "Unknown", "confidence": confidence, "dummy": False})
+    min_x = min(lm.x for lm in landmarks)
+    max_x = max(lm.x for lm in landmarks)
+    min_y = min(lm.y for lm in landmarks)
+    max_y = max(lm.y for lm in landmarks)
+    scale = max(max_x - min_x, max_y - min_y, 0.001)
 
-@app.route('/translate', methods=['POST'])
-def translate():
-    data = request.json
-    english_text = data.get('text', '')
-    
-    if not english_text:
-        return jsonify({"hindi": ""})
-        
-    # Argos translate struggles with ALL CAPS (e.g. APPLE -> Aavedan). 
-    # Capitalizing properly fixes this (e.g. APPLE -> Apple -> सेब).
-    english_text = english_text.capitalize()
-        
+    normalized = []
+    for lm in landmarks:
+        normalized.extend([
+            (lm.x - base_x) / scale,
+            (lm.y - base_y) / scale,
+            (lm.z - base_z) / scale
+        ])
+    return normalized
+
+# Global state for sentence buffer
+sentence_tokens = []
+last_added_sign = None
+
+def process_frame(frame, current_sentence, confidence_thresh=0.75):
+    global sentence_tokens, last_added_sign
+    if frame is None:
+        return None, "--", 0.0, current_sentence
+
+    annotated = frame.copy()
+    image_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    results = hands.process(image_rgb)
+
+    detected_sign = "--"
+    confidence = 0.0
+    updated_sentence = current_sentence or ""
+
+    if results.multi_hand_landmarks:
+        for hand_landmarks in results.multi_hand_landmarks:
+            mp_drawing.draw_landmarks(
+                annotated,
+                hand_landmarks,
+                mp_hands.HAND_CONNECTIONS,
+                mp_drawing.DrawingSpec(color=(59, 130, 246), thickness=2, circle_radius=3),
+                mp_drawing.DrawingSpec(color=(16, 185, 129), thickness=2)
+            )
+            norm = normalize_landmarks(hand_landmarks.landmark)
+            if norm and len(norm) == 63 and gesture_model is not None:
+                input_data = np.array(norm).reshape(1, -1)
+                preds = run_inference(input_data)
+                idx = np.argmax(preds[0])
+                confidence = float(preds[0][idx])
+                if idx < len(labels) and confidence >= confidence_thresh:
+                    detected_sign = labels[idx]
+
+                    # Update sentence buffer if stable and different
+                    if detected_sign != last_added_sign and detected_sign not in ["nothing", "Unknown"]:
+                        last_added_sign = detected_sign
+                        if detected_sign == "space":
+                            updated_sentence += " "
+                        elif detected_sign == "del":
+                            updated_sentence = updated_sentence[:-1]
+                        else:
+                            updated_sentence += detected_sign
+                    elif detected_sign == "nothing":
+                        last_added_sign = None
+
+    return annotated, detected_sign, round(confidence, 2), updated_sentence
+
+def translate_to_hindi(text):
+    if not text or not text.strip():
+        return ""
+    clean_text = text.strip().capitalize()
     try:
-        hindi_translation = argostranslate.translate.translate(english_text, 'en', 'hi')
-        return jsonify({"hindi": hindi_translation})
+        return argostranslate.translate.translate(clean_text, 'en', 'hi')
     except Exception as e:
-        print(f"Translation error: {e}")
-        return jsonify({"error": str(e)}), 500
+        return f"Translation error: {e}"
 
-@app.route('/speak', methods=['POST'])
-def speak():
-    data = request.json
-    hindi_text = data.get('text', '')
-    
-    if not hindi_text:
-        return jsonify({"error": "No text provided"}), 400
-        
+def generate_speech(hindi_text):
+    if not hindi_text or not hindi_text.strip():
+        return None
     try:
-        # Generate audio file using gTTS (Requires internet)
-        # For a truly offline setup, pyttsx3 could be used but requires specific OS voice packs
-        if gTTS:
-            tts = gTTS(text=hindi_text, lang='hi', slow=False)
-            output_file = os.path.join("static", "output.mp3")
-            
-            # Ensure static dir exists
-            if not os.path.exists("static"):
-                os.makedirs("static")
-                
-            tts.save(output_file)
-            return jsonify({"audio_url": f"static/output.mp3?t={time.time()}"})
-        else:
-            return jsonify({"error": "gTTS not installed"}), 500
+        os.makedirs("static", exist_ok=True)
+        out_path = os.path.join("static", "output.mp3")
+        tts = gTTS(text=hindi_text.strip(), lang='hi', slow=False)
+        tts.save(out_path)
+        return out_path
     except Exception as e:
         print(f"TTS error: {e}")
-        return jsonify({"error": str(e)}), 500
+        return None
 
-# API endpoint for saving recorded training data
-@app.route('/save_training_data', methods=['POST'])
-def save_training_data():
-    data = request.json
-    label = data.get('label')
-    landmarks_sequence = data.get('data', [])
-    
-    if not label or not landmarks_sequence:
-        return jsonify({"error": "Invalid data"}), 400
-        
-    import json
-    data_file = 'training_data.json'
-    
-    existing_data = []
-    if os.path.exists(data_file):
-        with open(data_file, 'r') as f:
-            try:
-                existing_data = json.load(f)
-            except:
-                existing_data = []
-                
-    for frame in landmarks_sequence:
-        existing_data.append({
-            "label": label,
-            "landmarks": frame
-        })
-        
-    with open(data_file, 'w') as f:
-        json.dump(existing_data, f)
+def clear_sentence():
+    global sentence_tokens, last_added_sign
+    sentence_tokens = []
+    last_added_sign = None
+    return "", "--", 0.0, "", None
 
-    classes_file = 'classes.json'
-    existing_labels = []
-    if os.path.exists(classes_file):
-        with open(classes_file, 'r') as f:
-            try:
-                existing_labels = json.load(f)
-            except:
-                existing_labels = []
+# --- Custom Gradio UI ---
+custom_css = """
+.main-title { text-align: center; font-weight: 800; font-size: 2.2rem; background: linear-gradient(90deg, #3b82f6, #10b981); -webkit-background-clip: text; -webkit-text-fill-color: transparent; margin-bottom: 0.5rem; }
+.sub-title { text-align: center; color: #94a3b8; font-size: 1rem; margin-bottom: 1.5rem; }
+.sign-display { font-size: 2.8rem !important; font-weight: 900 !important; color: #3b82f6 !important; text-align: center; }
+"""
 
-    if label not in existing_labels:
-        existing_labels.append(label)
-        with open(classes_file, 'w') as f:
-            json.dump(existing_labels, f)
-        print(f"Added new label to classes.json: {label}")
+with gr.Blocks(title="Sign Language Translator") as demo:
+    gr.HTML("<h1 class='main-title'>🤟 Sign Language Translator</h1><p class='sub-title'>Real-time American Sign Language (ASL) recognition with English reconstruction, Hindi translation, and audio playback.</p>")
 
-    return jsonify({"success": True, "message": f"Saved {len(landmarks_sequence)} frames for '{label}'"})
+    with gr.Tabs():
+        with gr.TabItem("📹 Live Camera Recognition"):
+            with gr.Row():
+                with gr.Column(scale=1):
+                    cam_input = gr.Image(sources=["webcam"], streaming=True, label="Live Webcam Feed", type="numpy")
+                    conf_slider = gr.Slider(minimum=0.5, maximum=1.0, value=0.75, step=0.05, label="Detection Confidence Threshold")
 
-# --- Hugging Face ZeroGPU / Gradio Integration ---
-try:
-    from gradio.routes import App
-    import gradio as gr
-    from a2wsgi import WSGIMiddleware
+                with gr.Column(scale=1):
+                    with gr.Group():
+                        gr.Markdown("### 🔍 Live Detection")
+                        with gr.Row():
+                            sign_output = gr.Textbox(label="Detected Sign", value="--", elem_classes=["sign-display"], interactive=False)
+                            conf_output = gr.Number(label="Confidence", value=0.0, interactive=False)
 
-    with gr.Blocks(title="Sign Language Translator") as demo:
-        gr.HTML('<iframe src="/app/" style="width:100%; height:94vh; border:none; border-radius:12px;" allow="camera; microphone"></iframe>')
+                    with gr.Group():
+                        gr.Markdown("### ✍️ Reconstructed English Sentence")
+                        sentence_box = gr.Textbox(label="English Sentence", placeholder="Sign letters to form words...", lines=2)
+                        with gr.Row():
+                            btn_clear = gr.Button("🗑️ Clear", variant="secondary")
+                            btn_translate = gr.Button("🌐 Translate to Hindi", variant="primary")
 
-    server_app = App.create_app(demo)
-    server_app.mount("/app", WSGIMiddleware(app))
-except Exception as e:
-    print(f"Gradio initialization note: {e}")
-    demo = None
-    server_app = None
+                    with gr.Group():
+                        gr.Markdown("### 🇮🇳 Hindi Translation")
+                        hindi_box = gr.Textbox(label="Hindi Translation (हिंदी अनुवाद)", placeholder="हिंदी अनुवाद यहाँ दिखेगा...", lines=2)
+                        btn_speak = gr.Button("🔊 Play Hindi Speech", variant="secondary")
+                        audio_player = gr.Audio(label="Audio Output", autoplay=True)
+
+            # Event wiring
+            cam_input.stream(
+                process_frame,
+                inputs=[cam_input, sentence_box, conf_slider],
+                outputs=[cam_input, sign_output, conf_output, sentence_box]
+            )
+            btn_translate.click(translate_to_hindi, inputs=[sentence_box], outputs=[hindi_box])
+            btn_speak.click(generate_speech, inputs=[hindi_box], outputs=[audio_player])
+            btn_clear.click(clear_sentence, outputs=[sentence_box, sign_output, conf_output, hindi_box, audio_player])
+
+        with gr.TabItem("🖼️ Single Photo Recognition"):
+            with gr.Row():
+                with gr.Column():
+                    img_input = gr.Image(sources=["upload", "webcam"], type="numpy", label="Upload or Snap Hand Image")
+                    btn_predict_img = gr.Button("Detect Sign", variant="primary")
+                with gr.Column():
+                    img_output = gr.Image(label="Annotated Hand Landmarks")
+                    img_sign = gr.Textbox(label="Detected Sign", elem_classes=["sign-display"])
+                    img_conf = gr.Number(label="Confidence")
+
+            btn_predict_img.click(
+                lambda img: process_frame(img, "", 0.5)[:3],
+                inputs=[img_input],
+                outputs=[img_output, img_sign, img_conf]
+            )
+
+        with gr.TabItem("📖 ASL Alphabet Reference (A–Z)"):
+            gr.Markdown("Use this reference chart to learn the 29 ASL hand poses recognized by the model:")
+            if os.path.exists("A.png"):
+                gr.Image("A.png", label="ASL Hand Sign Guide (A–Z & SPACE)", interactive=False)
 
 if __name__ == '__main__':
-    if demo is not None and server_app is not None and os.environ.get("USE_FLASK_DIRECT") != "1":
-        demo.launch(_app=server_app)
-    else:
-        port = int(os.environ.get("PORT", 5000))
-        debug = os.environ.get("FLASK_DEBUG", "false").lower() == "true"
-        app.run(debug=debug, host='0.0.0.0', port=port)
+    demo.launch(theme=gr.themes.Soft(primary_hue="blue", neutral_hue="slate"), css=custom_css)
