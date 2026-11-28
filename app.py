@@ -9,6 +9,15 @@ try:
 except ImportError:
     tf = None
 
+try:
+    import spaces
+    @spaces.GPU
+    def gpu_predict(input_data):
+        return gesture_model.predict(input_data)
+except Exception:
+    def gpu_predict(input_data):
+        return gesture_model.predict(input_data)
+
 import argostranslate.package
 import argostranslate.translate
 
@@ -115,7 +124,7 @@ def predict():
     else:
         # We have a trained model
         input_data = np.array(landmarks).reshape(1, -1)
-        predictions = gesture_model.predict(input_data)
+        predictions = gpu_predict(input_data)
         predicted_idx = np.argmax(predictions[0])
         confidence = float(predictions[0][predicted_idx])
         
@@ -222,28 +231,29 @@ def save_training_data():
 
     return jsonify({"success": True, "message": f"Saved {len(landmarks_sequence)} frames for '{label}'"})
 
-# --- Gradio + FastAPI ASGI Wrapper for Free Hugging Face Spaces ---
+# --- Hugging Face ZeroGPU / Gradio Integration ---
 try:
     import gradio as gr
     from a2wsgi import WSGIMiddleware
-    from fastapi import FastAPI
 
-    fastapi_app = FastAPI()
-    with gr.Blocks(title="Sign Language Translator") as demo:
-        gr.Markdown("# Sign Language Translator\nServing custom camera interface at [/](/).")
+    with gr.Blocks() as demo:
+        gr.HTML('<iframe src="/app" style="width:100%; height:94vh; border:none; border-radius:12px;" allow="camera; microphone"></iframe>')
 
-    fastapi_app = gr.mount_gradio_app(fastapi_app, demo, path="/gradio")
-    fastapi_app.mount("/", WSGIMiddleware(app))
+    # Mount Flask app and routes onto Gradio's internal FastAPI app
+    demo.app.mount("/app", WSGIMiddleware(app))
+    demo.app.mount("/static", WSGIMiddleware(app))
+    demo.app.mount("/predict", WSGIMiddleware(app))
+    demo.app.mount("/translate", WSGIMiddleware(app))
+    demo.app.mount("/speak", WSGIMiddleware(app))
+    demo.app.mount("/save_training_data", WSGIMiddleware(app))
 except Exception as e:
-    print(f"ASGI wrapper initialization note: {e}")
-    fastapi_app = None
+    print(f"Gradio initialization note: {e}")
     demo = None
 
 if __name__ == '__main__':
-    port = int(os.environ.get("PORT", 7860))
-    if fastapi_app is not None and os.environ.get("USE_FLASK_DIRECT") != "1":
-        import uvicorn
-        uvicorn.run(fastapi_app, host="0.0.0.0", port=port)
+    if demo is not None and os.environ.get("USE_FLASK_DIRECT") != "1":
+        demo.launch()
     else:
+        port = int(os.environ.get("PORT", 5000))
         debug = os.environ.get("FLASK_DEBUG", "false").lower() == "true"
         app.run(debug=debug, host='0.0.0.0', port=port)
